@@ -130,6 +130,18 @@ fn fetch(symbols: &[String], token: &str, period: Period) -> Result<Response, re
         .json()
 }
 
+/// Short versions of the API's wordier errors
+fn describe(code: u16, message: &str) -> &str {
+    match code {
+        401 => "invalid Twelve Data API key",
+        429 if message.contains("minute") => {
+            "rate limit reached, wait a minute (free plan: 8 symbols per minute)"
+        }
+        429 => "Twelve Data API limit reached",
+        _ => message,
+    }
+}
+
 const RED: &str = "31";
 const GREEN: &str = "32";
 
@@ -266,8 +278,8 @@ fn main() -> ExitCode {
         Ok(Response::One(series)) if symbols.len() == 1 => {
             HashMap::from([(symbols[0].clone(), series)])
         }
-        Ok(Response::One(Series::Error { message, .. })) => {
-            eprintln!("{message}");
+        Ok(Response::One(Series::Error { code, message })) => {
+            eprintln!("{}", describe(code, &message));
             return ExitCode::FAILURE;
         }
         Ok(Response::One(_)) => {
@@ -299,7 +311,9 @@ fn main() -> ExitCode {
                     None => format!("not enough history for {symbol}"),
                 }
             }
-            Some(Series::Error { code, message }) if code != 404 => format!("{symbol}: {message}"),
+            Some(Series::Error { code, message }) if code != 404 => {
+                format!("{symbol}: {}", describe(code, &message))
+            }
             _ => format!("no quote found for {symbol}"),
         };
         eprintln!("{error}");
@@ -358,6 +372,18 @@ mod tests {
 
         let flat = chart(&bars(&[5.0, 5.0]), true);
         assert_eq!(flat.0, format!("\x1b[32m{}\x1b[0m", "⣀".repeat(24)));
+    }
+
+    #[test]
+    fn shortens_rate_limit_errors() {
+        let minute =
+            "You have run out of API credits for the current minute. 15 API credits were used";
+        assert!(describe(429, minute).starts_with("rate limit reached"));
+        assert_eq!(
+            describe(429, "for the day"),
+            "Twelve Data API limit reached"
+        );
+        assert_eq!(describe(500, "oops"), "oops");
     }
 
     #[test]
