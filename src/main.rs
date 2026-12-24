@@ -19,7 +19,7 @@ struct Args {
     #[arg(short, long, env = "TWELVE_DATA_API_KEY", hide_env_values = true)]
     token: String,
 
-    /// Also show the period's open, high, low and previous close
+    /// Also show the period's opening price and range
     #[arg(short, long)]
     verbose: bool,
 
@@ -47,6 +47,14 @@ impl Period {
             Period::Day => "1d",
             Period::Week => "1w",
             Period::Month => "30d",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Period::Day => "1 DAY",
+            Period::Week => "1 WEEK",
+            Period::Month => "30 DAYS",
         }
     }
 
@@ -208,9 +216,11 @@ fn describe(code: u16, message: &str) -> &str {
 
 const RED: &str = "31";
 const GREEN: &str = "32";
+const BOLD: &str = "1";
+const DIM: &str = "2";
 
 fn paint(text: &str, style: &str, color: bool) -> String {
-    if color {
+    if color && !text.is_empty() {
         format!("\x1b[{style}m{text}\x1b[0m")
     } else {
         text.to_string()
@@ -260,40 +270,62 @@ fn chart(bars: &[Bar], color: bool) -> (String, String) {
     (draw(above, GREEN), draw(below, RED))
 }
 
-fn row(symbol: &str, width: usize, bars: &[Bar], label: &str, color: bool) -> Option<String> {
-    let [now, .., prev] = bars else { return None };
+fn header(width: usize, period: Period, color: bool) -> String {
+    let text = format!(
+        "{:width$}  {:>9}  {:>9}  {:7}   {}",
+        "",
+        "PRICE",
+        "CHANGE",
+        "",
+        period.title()
+    );
+    paint(&text, DIM, color)
+}
+
+fn row(symbol: &str, width: usize, bars: &[Bar], verbose: bool, color: bool) -> Option<String> {
+    let [shown @ .., prev] = bars else {
+        return None;
+    };
+    let (now, first) = (shown.first()?, shown.last()?);
     let change = now.close - prev.close;
     let (arrow, style) = if change < 0.0 {
         ('▼', RED)
     } else {
         ('▲', GREEN)
     };
-    let change_text = format!(
-        "{arrow} {:>7.2}  {:>6.2}%",
-        change.abs(),
-        change / prev.close * 100.0
-    );
     let (above, below) = chart(bars, color);
-    let price = format!("${:.2}", now.close);
-    let indent = width + price.len().max(9) + change_text.chars().count() + 11;
-    let lines = format!(
-        "{symbol:<width$}  {price:>9}  {}  {label:>3}  {above}\n{:indent$}{below}",
-        paint(&change_text, style, color),
-        ""
+    let top = format!(
+        "{}  {:>9.2}  {}   {above}",
+        paint(&format!("{symbol:<width$}"), BOLD, color),
+        now.close,
+        paint(
+            &format!(
+                "{arrow} {:>7.2}  {:>6.2}%",
+                change.abs(),
+                change / prev.close * 100.0
+            ),
+            style,
+            color
+        ),
     );
-    Some(lines.trim_end().to_string())
-}
 
-fn details(width: usize, bars: &[Bar]) -> Option<String> {
-    let [bars @ .., prev] = bars else { return None };
-    Some(format!(
-        "{:width$}  open ${:.2}  high ${:.2}  low ${:.2}  prev close ${:.2}",
-        "",
-        bars.last()?.open,
-        bars.iter().map(|b| b.high).fold(f64::MIN, f64::max),
-        bars.iter().map(|b| b.low).fold(f64::MAX, f64::min),
-        prev.close
-    ))
+    let details = if verbose {
+        let low = shown.iter().map(|b| b.low).fold(f64::MAX, f64::min);
+        let high = shown.iter().map(|b| b.high).fold(f64::MIN, f64::max);
+        format!("  open {:.2}  range {low:.2}–{high:.2}", first.open)
+    } else {
+        String::new()
+    };
+    // Columns before the chart
+    let left = width + 34;
+    let len = details.chars().count();
+    let details = paint(&details, DIM, color);
+    let bottom = if len < left {
+        format!("{details}{:1$}{below}", "", left - len)
+    } else {
+        format!("{:left$}{below}\n{details}", "")
+    };
+    Some(format!("{top}\n{bottom}").trim_end().to_string())
 }
 
 /// Symbols separated by whitespace or commas, with # comments
@@ -352,9 +384,10 @@ fn main() -> ExitCode {
         Err(reason) => (HashMap::new(), Some(reason)),
     };
 
-    let width = symbols.iter().map(String::len).max().unwrap_or(0);
+    let width = symbols.iter().map(String::len).max().unwrap_or(0).max(4);
     let color = io::stdout().is_terminal();
     let mut status = ExitCode::SUCCESS;
+    let mut first = true;
     let mut oldest = None;
     let mut unavailable = Vec::new();
 
@@ -379,17 +412,20 @@ fn main() -> ExitCode {
             }
             _ => Err(format!("no quote found for {symbol}")),
         };
-        let line = bars.and_then(|bars| {
-            let bars = period.select(&bars);
-            let mut line = row(symbol, width, bars, period.label(), color)
-                .ok_or_else(|| format!("not enough history for {symbol}"))?;
-            if args.verbose {
-                line = format!("{line}\n{}", details(width, bars).unwrap_or_default());
-            }
-            Ok(line)
+        let text = bars.and_then(|bars| {
+            row(symbol, width, period.select(&bars), args.verbose, color)
+                .ok_or_else(|| format!("not enough history for {symbol}"))
         });
-        match line {
-            Ok(line) => println!("{line}"),
+        match text {
+            Ok(text) => {
+                let before = if first {
+                    header(width, period, color)
+                } else {
+                    String::new()
+                };
+                println!("{before}\n{text}");
+                first = false;
+            }
             Err(e) => {
                 eprintln!("{e}");
                 status = ExitCode::FAILURE;
@@ -484,26 +520,33 @@ mod tests {
     #[test]
     fn formats_rows() {
         let falling = bars(&[99.0, 100.0]);
-        let text = row("MSFT", 4, &falling, "1d", false).unwrap();
+        let text = row("MSFT", 4, &falling, false, false).unwrap();
         let (top, bottom) = text.split_once('\n').unwrap();
-        assert_eq!(top, "MSFT     $99.00  ▼    1.00   -1.00%   1d  ⡀");
-        assert!(bottom.starts_with(&format!("{:42}⠈", "")));
+        assert_eq!(top, "MSFT      99.00  ▼    1.00   -1.00%   ⡀");
+        assert!(bottom.starts_with(&format!("{:38}⠈", "")));
+        assert!(row("NEW", 4, &bars(&[99.0]), false, false).is_none());
+
+        // Nothing below the line means no second line, even in color
+        let rising = bars(&[100.0, 99.0]);
         assert_eq!(
-            details(4, &falling).unwrap(),
-            "      open $99.00  high $99.00  low $99.00  prev close $100.00"
+            row("MSFT", 4, &rising, false, true)
+                .unwrap()
+                .lines()
+                .count(),
+            1
         );
-        assert!(row("NEW", 3, &bars(&[99.0]), "1d", false).is_none());
     }
 
     #[test]
-    fn compares_with_the_oldest_bar() {
-        let bars = bars(&[120.0, 130.0, 90.0, 100.0]);
-        let text = row("A", 1, Period::Week.select(&bars), "1w", false).unwrap();
-        assert!(text.contains("▲   20.00   20.00%"));
-        assert_eq!(
-            details(1, &bars).unwrap(),
-            "   open $90.00  high $130.00  low $90.00  prev close $100.00"
-        );
+    fn puts_details_beside_the_lower_chart_when_they_fit() {
+        let text = row("A", 4, &bars(&[120.0, 130.0, 90.0, 100.0]), true, false).unwrap();
+        let (top, bottom) = text.split_once('\n').unwrap();
+        assert!(top.contains("▲   20.00   20.00%"));
+        assert!(bottom.starts_with("  open 90.00  range 90.00–130.00      "));
+        assert_eq!(bottom.lines().count(), 1);
+
+        let long = row("BRK.A", 5, &bars(&[700_000.0, 700_001.0]), true, false).unwrap();
+        assert!(long.ends_with("\n  open 700000.00  range 700000.00–700000.00"));
     }
 
     #[test]

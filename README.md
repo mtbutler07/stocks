@@ -28,12 +28,15 @@ Then look up one or more symbols:
 
 ```console
 $ stocks CRWV NVDA AAPL
-CRWV     $55.72  ▲    3.43    6.56%   1d  ⡀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣠⣴⣶⣶⣶⣶⣾⣿⣿⣿⣿⣶⣾
-                                          ⠈
-NVDA    $140.72  ▲    5.81    4.31%   1d  ⡀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣠⣤⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣿
-                                          ⠈
-AAPL    $342.34  ▲    0.79    0.23%   1d  ⣀⣤⣄ ⢀    ⢀⣀⣀⣀⣠⣤⣴⣶⣿⣿⣶⣤⣤⣦⣤
-                                             ⠉⠁⠙⠉⠉⠉⠁
+          PRICE     CHANGE            1 DAY
+CRWV      55.72  ▲    3.43    6.56%   ⡀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣠⣴⣶⣶⣶⣶⣾⣿⣿⣿⣿⣶⣾
+                                      ⠈
+
+NVDA     140.72  ▲    5.81    4.31%   ⡀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣠⣤⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣿
+                                      ⠈
+
+AAPL     342.34  ▲    0.79    0.23%   ⣀⣤⣄ ⢀    ⢀⣀⣀⣀⣠⣤⣴⣶⣿⣿⣶⣤⣤⣦⣤
+                                         ⠉⠁⠙⠉⠉⠉⠁
 ```
 
 The chart rises above the line when the price is higher than at the start of the period and dips below when it's lower, scaled to that stock's biggest move. In a terminal, those parts are green and red.
@@ -48,13 +51,16 @@ Use `-p` to change the period, which applies to both the change and the chart:
 
 `1d` and `1w` use intraday prices, which can differ from the official close by a few cents.
 
-Add `-v` to also show the period's open, high, low and previous close:
+Add `-v` to also show the period's opening price and its low–high range:
 
 ```console
-$ stocks -v NVDA
-NVDA    $140.72  ▲    5.81    4.31%   1d  ⡀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣠⣤⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣿
-                                          ⠈
-      open $133.91  high $141.15  low $133.61  prev close $134.91
+$ stocks -v CRWV NVDA
+          PRICE     CHANGE            1 DAY
+CRWV      55.72  ▲    3.43    6.56%   ⡀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣠⣴⣶⣶⣶⣶⣾⣿⣿⣿⣿⣶⣾
+  open 51.88  range 50.88–56.26       ⠈
+
+NVDA     140.72  ▲    5.81    4.31%   ⡀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣠⣤⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣿
+  open 133.91  range 133.61–141.15    ⠈
 ```
 
 To look up the same symbols every time, list them in `~/.stocksrc` and run `stocks` on its own:
