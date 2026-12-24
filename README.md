@@ -1,19 +1,42 @@
 # Stocks
 
-## Description
+A small command-line tool, written in Rust, that prints the current quote for a stock symbol using [Finnhub](https://finnhub.io/).
 
-Simple Stock CLI tool, written in Rust, to pull quote data from Finnhub.io for a user provided stock symbol and display that information to the screen.
+## Install
+
+Requires [Rust](https://rustup.rs/) 1.88 or newer.
+
+```sh
+cargo install --git https://github.com/mtbutler07/stocks --locked
+```
+
+Or, from a local clone:
+
+```sh
+cargo install --path . --locked
+```
 
 ## Usage
 
-1. Get an API Token from [finnhub](https://finnhub.io/)
-2. Store the API token as environment variable `export FINNHUB_API_TOKEN=12345678`
+Get a free API token from [Finnhub](https://finnhub.io/) and export it:
 
-## TODO
+```sh
+export FINNHUB_API_TOKEN=your_token
+```
 
-- [x] Use serde to rename finnhub fields
-- [x] Improve Error Handling for User Input
-- [x] Improve Error Handling when making API call
-- [x] Improve formatting when displaying quote information
-- [x] Leverage .query() for building url query params instead of format macro
-- [] Improve usage documentation
+Then look up a symbol:
+
+```console
+$ stocks AAPL
+Current Price: $342.43
+Change: $0.89
+Percent Change: 0.26%
+High: $343.11
+Low: $340.38
+Open: $342.47
+Previous Close: $341.54
+```
+
+You can also pass the token with `--token`, but it will end up in your shell history.
+
+If the lookup fails, `stocks` prints the error to stderr and exits with a non-zero status. Run `stocks --help` for all options.
