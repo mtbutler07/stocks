@@ -1,51 +1,57 @@
-use clap::{Arg, Command};
+use clap::Parser;
 use serde::Deserialize;
 use std::fmt;
+use std::process::ExitCode;
+
+/// Uses Finnhub to grab stock information
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    /// Stock symbol to look up
+    symbol: String,
+
+    /// finnhub.io API token
+    #[arg(short, long, env = "FINNHUB_API_TOKEN", hide_env_values = true)]
+    token: String,
+}
 
 #[derive(Deserialize, Debug)]
 struct Stock {
     #[serde(rename = "c")]
-    current: f32,
+    current: f64,
 
     #[serde(rename = "d")]
-    change: f32,
+    change: Option<f64>,
 
     #[serde(rename = "dp")]
-    change_percent: f32,
+    change_percent: Option<f64>,
 
     #[serde(rename = "h")]
-    high: f32,
+    high: f64,
 
     #[serde(rename = "l")]
-    low: f32,
+    low: f64,
 
     #[serde(rename = "o")]
-    open: f32,
+    open: f64,
 
     #[serde(rename = "pc")]
-    prev_close: f32,
+    prev_close: f64,
 }
 
 impl fmt::Display for Stock {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(
+        writeln!(f, "Current Price: ${:.2}", self.current)?;
+        writeln!(f, "Change: ${:.2}", self.change.unwrap_or_default())?;
+        writeln!(
             f,
-            "
-            Current Price: ${}
-            Change: ${}
-            Percent Change: {}%,
-            High: ${}
-            Low: ${}
-            Open: ${}
-            Previous Close: ${}",
-            self.current,
-            self.change,
-            self.change_percent,
-            self.high,
-            self.low,
-            self.open,
-            self.prev_close
-        )
+            "Percent Change: {:.2}%",
+            self.change_percent.unwrap_or_default()
+        )?;
+        writeln!(f, "High: ${:.2}", self.high)?;
+        writeln!(f, "Low: ${:.2}", self.low)?;
+        writeln!(f, "Open: ${:.2}", self.open)?;
+        write!(f, "Previous Close: ${:.2}", self.prev_close)
     }
 }
 
@@ -61,33 +67,41 @@ fn quote(symbol: &str, token: &str) -> Result<Stock, reqwest::Error> {
     Ok(data)
 }
 
-fn main() {
-    let matches = Command::new("stocks")
-        .version("0.1.0")
-        .author("Marcus Butler <mtbutler07@gmail.com>")
-        .about("Uses Finnhub to grab stock information")
-        .arg(
-            Arg::new("symbol")
-                .index(1)
-                .required(true)
-                .help("Stock Symbol To Lookup"),
-        )
-        .arg(
-            Arg::new("token")
-                .short('t')
-                .long("token")
-                .env("FINNHUB_API_TOKEN")
-                .required(true)
-                .help("finnhub.io API Token"),
-        )
-        .get_matches();
+fn main() -> ExitCode {
+    let args = Args::parse();
 
-    let symbol: &str = matches.get_one::<String>("symbol").unwrap();
-    let token: &str = matches.get_one::<String>("token").unwrap();
-
-    match quote(symbol, token) {
-        Ok(data) => println!("{}", data),
+    match quote(&args.symbol, &args.token) {
+        // Finnhub answers unknown symbols with 200 and a null change
+        Ok(stock) if stock.change.is_none() => eprintln!("no quote found for {}", args.symbol),
+        Ok(stock) => {
+            println!("{stock}");
+            return ExitCode::SUCCESS;
+        }
         // The URL contains the API token
         Err(e) => eprintln!("{}", e.without_url()),
+    }
+
+    ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_formats_quotes() {
+        let json = r#"{"c":261.744,"d":-1.2,"dp":-0.456,"h":263.31,"l":260.68,"o":261.07,"pc":262.94,"t":1}"#;
+        let stock: Stock = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            stock.to_string(),
+            "Current Price: $261.74\nChange: $-1.20\nPercent Change: -0.46%\nHigh: $263.31\nLow: $260.68\nOpen: $261.07\nPrevious Close: $262.94"
+        );
+    }
+
+    #[test]
+    fn unknown_symbol_has_no_change() {
+        let json = r#"{"c":0,"d":null,"dp":null,"h":0,"l":0,"o":0,"pc":0,"t":0}"#;
+        let stock: Stock = serde_json::from_str(json).unwrap();
+        assert!(stock.change.is_none());
     }
 }
