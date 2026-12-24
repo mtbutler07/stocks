@@ -1,8 +1,10 @@
 use clap::{Parser, ValueEnum};
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, IsTerminal};
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 use std::{env, fs};
 
 /// Shows stock quotes and a one-month price chart using Twelve Data
@@ -71,16 +73,16 @@ impl Period {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Bar {
     datetime: String,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "number", serialize_with = "text")]
     open: f64,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "number", serialize_with = "text")]
     high: f64,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "number", serialize_with = "text")]
     low: f64,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "number", serialize_with = "text")]
     close: f64,
 }
 
@@ -93,6 +95,10 @@ impl Bar {
 /// Twelve Data sends prices as strings
 fn number<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
     String::deserialize(d)?.parse().map_err(de::Error::custom)
+}
+
+fn text<S: Serializer>(n: &f64, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_str(n)
 }
 
 #[derive(Deserialize)]
@@ -128,6 +134,64 @@ fn fetch(symbols: &[String], token: &str, period: Period) -> Result<Response, re
         ])
         .send()?
         .json()
+}
+
+fn lookup(
+    symbols: &[String],
+    token: &str,
+    period: Period,
+) -> Result<HashMap<String, Series>, String> {
+    if symbols.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let response = fetch(symbols, token, period).map_err(|e| e.without_url().to_string())?;
+    match response {
+        Response::Many(results) => Ok(results),
+        Response::One(Series::Error { code: 404, .. }) => Ok(HashMap::new()),
+        Response::One(Series::Error { code, message }) => Err(describe(code, &message).to_string()),
+        Response::One(series) if symbols.len() == 1 => {
+            Ok(HashMap::from([(symbols[0].clone(), series)]))
+        }
+        Response::One(_) => Err("unexpected response from Twelve Data".to_string()),
+    }
+}
+
+/// How long saved prices are used without asking the API again
+const FRESH: Duration = Duration::from_secs(60);
+
+fn cache_path(symbol: &str, period: Period) -> Option<PathBuf> {
+    // Symbols can contain slashes, such as BTC/USD
+    let name: String = symbol
+        .chars()
+        .map(|c| match c {
+            _ if c.is_ascii_alphanumeric() => c.to_string(),
+            _ => format!("_{:02x}", c as u32),
+        })
+        .collect();
+    let file = format!("{name}-{}.json", period.label());
+    Some(env::home_dir()?.join(".cache/stocks").join(file))
+}
+
+fn load(symbol: &str, period: Period) -> Option<(Duration, Vec<Bar>)> {
+    let path = cache_path(symbol, period)?;
+    let age = fs::metadata(&path).ok()?.modified().ok()?.elapsed().ok()?;
+    let bars = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+    Some((age, bars))
+}
+
+/// Best effort: without a cache, the next run just asks the API again
+fn save(symbol: &str, period: Period, bars: &[Bar]) -> Option<()> {
+    let path = cache_path(symbol, period)?;
+    fs::create_dir_all(path.parent()?).ok()?;
+    fs::write(path, serde_json::to_string(bars).ok()?).ok()
+}
+
+fn ago(age: Duration) -> String {
+    match age.as_secs() / 60 {
+        m @ 0..60 => format!("{} min ago", m.max(1)),
+        m @ 60..1440 => format!("{}h ago", m / 60),
+        m => format!("{}d ago", m / 1440),
+    }
 }
 
 /// Short versions of the API's wordier errors
@@ -273,50 +337,74 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let mut results = match fetch(&symbols, &args.token, args.period) {
-        Ok(Response::Many(results)) => results,
-        Ok(Response::One(series)) if symbols.len() == 1 => {
-            HashMap::from([(symbols[0].clone(), series)])
-        }
-        Ok(Response::One(Series::Error { code, message })) => {
-            eprintln!("{}", describe(code, &message));
-            return ExitCode::FAILURE;
-        }
-        Ok(Response::One(_)) => {
-            eprintln!("unexpected response from Twelve Data");
-            return ExitCode::FAILURE;
-        }
-        Err(e) => {
-            eprintln!("{}", e.without_url());
-            return ExitCode::FAILURE;
-        }
+    let period = args.period;
+    let mut saved: HashMap<&String, (Duration, Vec<Bar>)> = symbols
+        .iter()
+        .filter_map(|s| Some((s, load(s, period)?)))
+        .collect();
+    let needed: Vec<String> = symbols
+        .iter()
+        .filter(|s| saved.get(s).is_none_or(|(age, _)| *age >= FRESH))
+        .cloned()
+        .collect();
+    let (mut results, failure) = match lookup(&needed, &args.token, period) {
+        Ok(results) => (results, None),
+        Err(reason) => (HashMap::new(), Some(reason)),
     };
 
     let width = symbols.iter().map(String::len).max().unwrap_or(0);
     let color = io::stdout().is_terminal();
     let mut status = ExitCode::SUCCESS;
+    let mut oldest = None;
+    let mut unavailable = Vec::new();
 
     for symbol in &symbols {
-        let error = match results.remove(symbol) {
-            Some(Series::Bars { values }) => {
-                let bars = args.period.select(&values);
-                match row(symbol, width, bars, args.period.label(), color) {
-                    Some(line) => {
-                        println!("{line}");
-                        if args.verbose {
-                            println!("{}", details(width, bars).unwrap_or_default());
-                        }
-                        continue;
-                    }
-                    None => format!("not enough history for {symbol}"),
+        let bars = match (results.remove(symbol), saved.remove(symbol)) {
+            (Some(Series::Bars { values }), _) => {
+                save(symbol, period, &values);
+                Ok(values)
+            }
+            (Some(Series::Error { code, message }), _) if code != 404 => {
+                Err(format!("{symbol}: {}", describe(code, &message)))
+            }
+            (None, Some((age, bars))) if age < FRESH || failure.is_some() => {
+                if age >= FRESH {
+                    oldest = oldest.max(Some(age));
                 }
+                Ok(bars)
             }
-            Some(Series::Error { code, message }) if code != 404 => {
-                format!("{symbol}: {}", describe(code, &message))
+            _ if failure.is_some() => {
+                unavailable.push(symbol.as_str());
+                continue;
             }
-            _ => format!("no quote found for {symbol}"),
+            _ => Err(format!("no quote found for {symbol}")),
         };
-        eprintln!("{error}");
+        let line = bars.and_then(|bars| {
+            let bars = period.select(&bars);
+            let mut line = row(symbol, width, bars, period.label(), color)
+                .ok_or_else(|| format!("not enough history for {symbol}"))?;
+            if args.verbose {
+                line = format!("{line}\n{}", details(width, bars).unwrap_or_default());
+            }
+            Ok(line)
+        });
+        match line {
+            Ok(line) => println!("{line}"),
+            Err(e) => {
+                eprintln!("{e}");
+                status = ExitCode::FAILURE;
+            }
+        }
+    }
+
+    if let Some(reason) = failure {
+        match oldest {
+            Some(age) => eprintln!("{reason}\nshowing saved prices from {}", ago(age)),
+            None => eprintln!("{reason}"),
+        }
+        if !unavailable.is_empty() && unavailable.len() < symbols.len() {
+            eprintln!("no saved prices for {}", unavailable.join(", "));
+        }
         status = ExitCode::FAILURE;
     }
 
@@ -430,5 +518,24 @@ mod tests {
         assert_eq!(Period::Day.select(&bars).last().unwrap().close, 2.0);
         assert!(Period::Day.select(&bars[..2]).is_empty());
         assert!(Period::Day.select(&[]).is_empty());
+    }
+
+    #[test]
+    fn saved_bars_survive_a_round_trip() {
+        let json = serde_json::to_string(&bars(&[342.42999])).unwrap();
+        let loaded: Vec<Bar> = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded[0].close, 342.42999);
+    }
+
+    #[test]
+    fn cache_files_stay_in_the_cache_folder() {
+        let path = cache_path("../BTC/USD", Period::Day).unwrap();
+        assert!(path.ends_with(".cache/stocks/_2e_2e_2fBTC_2fUSD-1d.json"));
+    }
+
+    #[test]
+    fn describes_ages() {
+        let ages = [30, 200, 7200, 200_000].map(|s| ago(Duration::from_secs(s)));
+        assert_eq!(ages, ["1 min ago", "3 min ago", "2h ago", "2d ago"]);
     }
 }

@@ -67,7 +67,7 @@ NVDA
 
 Symbols you pass on the command line are used instead of the file.
 
-The free Twelve Data plan allows 8 symbols per minute.
+The free Twelve Data plan allows 8 symbols per minute. To stretch that, prices are saved in `~/.cache/stocks` and reused for one minute. If a lookup fails, older saved prices are shown with a note saying how old they are.
 
 You can also pass the key with `--token`, but it will end up in your shell history.
 
