@@ -1,4 +1,4 @@
-use clap::{App, Arg};
+use clap::{Arg, Command};
 use serde::Deserialize;
 use std::fmt;
 
@@ -54,30 +54,27 @@ fn quote(symbol: &str, token: &str) -> Result<Stock, reqwest::Error> {
     let params = [("symbol", symbol), ("token", token)];
     let client = reqwest::blocking::Client::new();
 
-    let response = client.get(url).query(&params).send()?;
+    let response = client.get(url).query(&params).send()?.error_for_status()?;
 
-    let data = response.json::<Stock>().unwrap();
+    let data = response.json::<Stock>()?;
 
     Ok(data)
 }
 
 fn main() {
-    let matches = App::new("Stock Ticker")
+    let matches = Command::new("stocks")
         .version("0.1.0")
         .author("Marcus Butler <mtbutler07@gmail.com>")
         .about("Uses Finnhub to grab stock information")
         .arg(
-            Arg::with_name("symbol")
-                .short("s")
-                .long("symbol")
+            Arg::new("symbol")
                 .index(1)
                 .required(true)
-                .takes_value(true)
                 .help("Stock Symbol To Lookup"),
         )
         .arg(
-            Arg::with_name("token")
-                .short("t")
+            Arg::new("token")
+                .short('t')
                 .long("token")
                 .env("FINNHUB_API_TOKEN")
                 .required(true)
@@ -85,11 +82,12 @@ fn main() {
         )
         .get_matches();
 
-    let symbol: &str = matches.value_of("symbol").unwrap();
-    let token: &str = matches.value_of("token").unwrap();
+    let symbol: &str = matches.get_one::<String>("symbol").unwrap();
+    let token: &str = matches.get_one::<String>("token").unwrap();
 
     match quote(symbol, token) {
         Ok(data) => println!("{}", data),
-        Err(e) => eprintln!("{}", e),
+        // The URL contains the API token
+        Err(e) => eprintln!("{}", e.without_url()),
     }
 }

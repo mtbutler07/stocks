@@ -1,4 +1,4 @@
-# Stock Ticker
+# Stocks
 
 ## Description
 
