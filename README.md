@@ -1,6 +1,6 @@
 # Stocks
 
-A small command-line tool, written in Rust, that prints stock quotes with a one-month price chart using [Twelve Data](https://twelvedata.com/).
+A small command-line tool, written in Rust, that prints stock quotes with a small price chart using [Twelve Data](https://twelvedata.com/).
 
 ## Install
 
@@ -28,23 +28,33 @@ Then look up one or more symbols:
 
 ```console
 $ stocks CRWV NVDA AAPL
-CRWV     $55.74  ▲    3.47    6.64%  ⡀    ⣀⣠⣴⣄         ⢀⣠⣶⣶⣤⣶
-                                     ⠈⠻⠿⠛⠉    ⠉⠙⠋⠉⠛⠿⣿⡿⠟⠁
-NVDA    $140.81  ▲    5.88    4.36%  ⡀
-                                     ⠈⠉⠉⠉⠉⠉⠉⠉⠙⠻⠿⠿⠿⠿⠿⢿⣿⣿⡿⠛⠛⠛⠻⠛
-AAPL    $342.43  ▲    0.89    0.26%  ⣀⣀⣀⣤⣀⣀⣀⡀  ⣀⣀⣀
-                                            ⠈⠉⠉   ⠉⠛⠻⢿⣿⣿⡿⠛⠉⠉⠉
+CRWV     $55.72  ▲    3.43    6.56%   1d  ⡀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣠⣴⣶⣶⣶⣶⣾⣿⣿⣿⣿⣶⣾
+                                          ⠈
+NVDA    $140.72  ▲    5.81    4.31%   1d  ⡀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣠⣤⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣿
+                                          ⠈
+AAPL    $342.34  ▲    0.79    0.23%   1d  ⣀⣤⣄ ⢀    ⢀⣀⣀⣀⣠⣤⣴⣶⣿⣿⣶⣤⣤⣦⣤
+                                             ⠉⠁⠙⠉⠉⠉⠁
 ```
 
-The chart covers about a month of daily closes. It rises above the line when the price is higher than at the start and dips below when it's lower, scaled to that stock's biggest move. In a terminal, those parts are green and red.
+The chart rises above the line when the price is higher than at the start of the period and dips below when it's lower, scaled to that stock's biggest move. In a terminal, those parts are green and red.
 
-Add `-v` to also show the day's open, high, low and previous close:
+Use `-p` to change the period, which applies to both the change and the chart:
+
+| Option | Covers |
+|---|---|
+| `-p 1d` (default) | the latest trading day, compared with the previous close |
+| `-p 1w` | the last 5 trading days |
+| `-p 30d` | about a month |
+
+`1d` and `1w` use intraday prices, which can differ from the official close by a few cents.
+
+Add `-v` to also show the period's open, high, low and previous close:
 
 ```console
-$ stocks -v CRWV
-CRWV     $55.74  ▲    3.47    6.64%  ⡀    ⣀⣠⣴⣄         ⢀⣠⣶⣶⣤⣶
-                                     ⠈⠻⠿⠛⠉    ⠉⠙⠋⠉⠛⠿⣿⡿⠟⠁
-      open $51.88  high $56.26  low $50.88  prev close $52.27
+$ stocks -v NVDA
+NVDA    $140.72  ▲    5.81    4.31%   1d  ⡀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣠⣤⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣿
+                                          ⠈
+      open $133.91  high $141.15  low $133.61  prev close $134.91
 ```
 
 To look up the same symbols every time, list them in `~/.stocksrc` and run `stocks` on its own:

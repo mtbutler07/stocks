@@ -1,4 +1,4 @@
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use serde::{Deserialize, Deserializer, de};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, IsTerminal};
@@ -17,13 +17,63 @@ struct Args {
     #[arg(short, long, env = "TWELVE_DATA_API_KEY", hide_env_values = true)]
     token: String,
 
-    /// Also show the day's open, high, low and previous close
+    /// Also show the period's open, high, low and previous close
     #[arg(short, long)]
     verbose: bool,
+
+    /// Time span to show
+    #[arg(short, long, value_enum, default_value_t = Period::Day)]
+    period: Period,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Period {
+    /// Latest trading day, compared with the previous close
+    #[value(name = "1d")]
+    Day,
+    /// Last 5 trading days
+    #[value(name = "1w")]
+    Week,
+    /// About a month
+    #[value(name = "30d")]
+    Month,
+}
+
+impl Period {
+    fn label(self) -> &'static str {
+        match self {
+            Period::Day => "1d",
+            Period::Week => "1w",
+            Period::Month => "30d",
+        }
+    }
+
+    /// Bar interval and count, including the bar to compare against
+    fn query(self) -> (&'static str, &'static str) {
+        match self {
+            // Enough for a 24-hour market plus the previous close
+            Period::Day => ("5min", "300"),
+            // 5 trading days of 7 hourly bars
+            Period::Week => ("1h", "36"),
+            Period::Month => ("1day", "22"),
+        }
+    }
+
+    /// The bars to show, ending with the one to compare against
+    fn select(self, bars: &[Bar]) -> &[Bar] {
+        match self {
+            Period::Day => {
+                let today = bars.iter().take_while(|b| b.date() == bars[0].date());
+                bars.get(..=today.count()).unwrap_or_default()
+            }
+            Period::Week | Period::Month => bars,
+        }
+    }
 }
 
 #[derive(Deserialize)]
 struct Bar {
+    datetime: String,
     #[serde(deserialize_with = "number")]
     open: f64,
     #[serde(deserialize_with = "number")]
@@ -32,6 +82,12 @@ struct Bar {
     low: f64,
     #[serde(deserialize_with = "number")]
     close: f64,
+}
+
+impl Bar {
+    fn date(&self) -> Option<&str> {
+        self.datetime.split(' ').next()
+    }
 }
 
 /// Twelve Data sends prices as strings
@@ -60,14 +116,15 @@ enum Response {
     Many(HashMap<String, Series>),
 }
 
-fn fetch(symbols: &[String], token: &str) -> Result<Response, reqwest::Error> {
+fn fetch(symbols: &[String], token: &str, period: Period) -> Result<Response, reqwest::Error> {
+    let (interval, count) = period.query();
     reqwest::blocking::Client::new()
         .get("https://api.twelvedata.com/time_series")
         .header("Authorization", format!("apikey {token}"))
         .query(&[
             ("symbol", symbols.join(",").as_str()),
-            ("interval", "1day"),
-            ("outputsize", "22"),
+            ("interval", interval),
+            ("outputsize", count),
         ])
         .send()?
         .json()
@@ -127,8 +184,8 @@ fn chart(bars: &[Bar], color: bool) -> (String, String) {
     (draw(above, GREEN), draw(below, RED))
 }
 
-fn row(symbol: &str, width: usize, bars: &[Bar], color: bool) -> Option<String> {
-    let [now, prev, ..] = bars else { return None };
+fn row(symbol: &str, width: usize, bars: &[Bar], label: &str, color: bool) -> Option<String> {
+    let [now, .., prev] = bars else { return None };
     let change = now.close - prev.close;
     let (arrow, style) = if change < 0.0 {
         ('▼', RED)
@@ -142,9 +199,9 @@ fn row(symbol: &str, width: usize, bars: &[Bar], color: bool) -> Option<String> 
     );
     let (above, below) = chart(bars, color);
     let price = format!("${:.2}", now.close);
-    let indent = width + price.len().max(9) + change_text.chars().count() + 6;
+    let indent = width + price.len().max(9) + change_text.chars().count() + 11;
     let lines = format!(
-        "{symbol:<width$}  {price:>9}  {}  {above}\n{:indent$}{below}",
+        "{symbol:<width$}  {price:>9}  {}  {label:>3}  {above}\n{:indent$}{below}",
         paint(&change_text, style, color),
         ""
     );
@@ -152,10 +209,14 @@ fn row(symbol: &str, width: usize, bars: &[Bar], color: bool) -> Option<String> 
 }
 
 fn details(width: usize, bars: &[Bar]) -> Option<String> {
-    let [now, prev, ..] = bars else { return None };
+    let [bars @ .., prev] = bars else { return None };
     Some(format!(
         "{:width$}  open ${:.2}  high ${:.2}  low ${:.2}  prev close ${:.2}",
-        "", now.open, now.high, now.low, prev.close
+        "",
+        bars.last()?.open,
+        bars.iter().map(|b| b.high).fold(f64::MIN, f64::max),
+        bars.iter().map(|b| b.low).fold(f64::MAX, f64::min),
+        prev.close
     ))
 }
 
@@ -200,7 +261,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let mut results = match fetch(&symbols, &args.token) {
+    let mut results = match fetch(&symbols, &args.token, args.period) {
         Ok(Response::Many(results)) => results,
         Ok(Response::One(series)) if symbols.len() == 1 => {
             HashMap::from([(symbols[0].clone(), series)])
@@ -225,16 +286,19 @@ fn main() -> ExitCode {
 
     for symbol in &symbols {
         let error = match results.remove(symbol) {
-            Some(Series::Bars { values }) => match row(symbol, width, &values, color) {
-                Some(line) => {
-                    println!("{line}");
-                    if args.verbose {
-                        println!("{}", details(width, &values).unwrap_or_default());
+            Some(Series::Bars { values }) => {
+                let bars = args.period.select(&values);
+                match row(symbol, width, bars, args.period.label(), color) {
+                    Some(line) => {
+                        println!("{line}");
+                        if args.verbose {
+                            println!("{}", details(width, bars).unwrap_or_default());
+                        }
+                        continue;
                     }
-                    continue;
+                    None => format!("not enough history for {symbol}"),
                 }
-                None => format!("not enough history for {symbol}"),
-            },
+            }
             Some(Series::Error { code, message }) if code != 404 => format!("{symbol}: {message}"),
             _ => format!("no quote found for {symbol}"),
         };
@@ -251,6 +315,7 @@ mod tests {
 
     fn bars(closes: &[f64]) -> Vec<Bar> {
         let bar = |&close| Bar {
+            datetime: String::new(),
             open: close,
             high: close,
             low: close,
@@ -261,7 +326,7 @@ mod tests {
 
     #[test]
     fn parses_single_batch_and_error_responses() {
-        let one = r#"{"meta":{},"values":[{"open":"1","high":"2","low":"0.5","close":"1.5"}],"status":"ok"}"#;
+        let one = r#"{"meta":{},"values":[{"datetime":"2026-12-23","open":"1","high":"2","low":"0.5","close":"1.5"}],"status":"ok"}"#;
         let Response::One(Series::Bars { values }) = serde_json::from_str(one).unwrap() else {
             panic!("expected bars");
         };
@@ -305,14 +370,39 @@ mod tests {
     #[test]
     fn formats_rows() {
         let falling = bars(&[99.0, 100.0]);
-        let text = row("MSFT", 4, &falling, false).unwrap();
+        let text = row("MSFT", 4, &falling, "1d", false).unwrap();
         let (top, bottom) = text.split_once('\n').unwrap();
-        assert_eq!(top, "MSFT     $99.00  ▼    1.00   -1.00%  ⡀");
-        assert!(bottom.starts_with(&format!("{:37}⠈", "")));
+        assert_eq!(top, "MSFT     $99.00  ▼    1.00   -1.00%   1d  ⡀");
+        assert!(bottom.starts_with(&format!("{:42}⠈", "")));
         assert_eq!(
             details(4, &falling).unwrap(),
             "      open $99.00  high $99.00  low $99.00  prev close $100.00"
         );
-        assert!(row("NEW", 3, &bars(&[99.0]), false).is_none());
+        assert!(row("NEW", 3, &bars(&[99.0]), "1d", false).is_none());
+    }
+
+    #[test]
+    fn compares_with_the_oldest_bar() {
+        let bars = bars(&[120.0, 130.0, 90.0, 100.0]);
+        let text = row("A", 1, Period::Week.select(&bars), "1w", false).unwrap();
+        assert!(text.contains("▲   20.00   20.00%"));
+        assert_eq!(
+            details(1, &bars).unwrap(),
+            "   open $90.00  high $130.00  low $90.00  prev close $100.00"
+        );
+    }
+
+    #[test]
+    fn day_stops_at_the_previous_close() {
+        let mut bars = bars(&[4.0, 3.0, 2.0, 1.0]);
+        for (bar, time) in bars
+            .iter_mut()
+            .zip(["23 09:35", "23 09:30", "22 15:55", "22 15:50"])
+        {
+            bar.datetime = format!("2026-12-{time}:00");
+        }
+        assert_eq!(Period::Day.select(&bars).last().unwrap().close, 2.0);
+        assert!(Period::Day.select(&bars[..2]).is_empty());
+        assert!(Period::Day.select(&[]).is_empty());
     }
 }
